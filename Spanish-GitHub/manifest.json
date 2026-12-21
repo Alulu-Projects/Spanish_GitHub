@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Spanish Github",
+  "version": "1.0.0",
+  "description": "Traduce la interfaz de GitHub al español manteniendo intactos el código, los hashes y los términos técnicos.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://github.com/*"],
+  "background": {
+    "service_worker": "src/background/service-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://github.com/*"],
+      "js": [
+        "src/content/exclusions.js",
+        "src/content/dictionary.js",
+        "src/content/translator.js",
+        "src/content/observer.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Spanish Github"
+  }
+}
