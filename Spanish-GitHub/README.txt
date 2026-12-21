@@ -36,6 +36,9 @@ Para probar la extensión:
 
 Abre GitHub y disfruta de su interfaz en español.
 IMPORTANTE: No muevas ni elimines la carpeta de la extensión. El navegador necesita acceder a sus archivos.   
+
+
+
 🇬🇧 Spanish_GitHub
 
 An extension that translates the GitHub interface into Spanish, while keeping code, hashes, and technical terms intact.
