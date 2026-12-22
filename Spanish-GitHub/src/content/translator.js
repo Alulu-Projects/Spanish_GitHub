@@ -1,17 +1,17 @@
-const SG_ORIG_ATTR = "data-sg-orig";
-const SG_ATTR_PREFIX = "data-sg-orig-";
-const SG_TRANSLATABLE_ATTRS = ["placeholder", "title", "aria-label"];
+const SG_ORIG_ATTR = 'data-sg-orig';
+const SG_ATTR_PREFIX = 'data-sg-orig-';
+const SG_TRANSLATABLE_ATTRS = ['placeholder', 'title', 'aria-label'];
+const SG_DYNAMIC_PENDING = new WeakSet();
+const SG_ATTR_PENDING = new WeakMap();
 
 function sgNormalize(str) {
-  return str.replace(/[\s\u00a0]+/g, " ").trim();
+  return String(str || '').replace(/[\s\u00a0]+/g, ' ').trim();
 }
 
 function sgNormalizeAttr(attr, val) {
   const clean = sgNormalize(val);
-  if (attr === "aria-label") {
-    return clean.replace(/,\s*[a-z0-9+]+$/i, "");
-  }
-  return clean;
+  // GitHub suele añadir contadores: "Issues, 12" → nos quedamos con "Issues"
+  return attr === 'aria-label' ? clean.replace(/,\s*[\d.+kKmM]+$/i, '') : clean;
 }
 
 function sgLookup(clean, translateDocs, isTopButton = false) {
@@ -19,189 +19,199 @@ function sgLookup(clean, translateDocs, isTopButton = false) {
 
   if (isTopButton) {
     const key = clean.toLowerCase();
-    if (SG_TOP_BUTTON_MAP[key]) return SG_TOP_BUTTON_MAP[key];
-  }
-
-  if (typeof SG_TECHNICAL_EXACT !== "undefined" && SG_TECHNICAL_EXACT.has(clean)) {
-    return null;
-  }
-  if (SG_DICTIONARY_UI[clean]) return SG_DICTIONARY_UI[clean];
-  if (translateDocs && SG_DICTIONARY_DOCS[clean]) return SG_DICTIONARY_DOCS[clean];
-
-  for (const { regex, replace } of SG_PATTERNS) {
-    if (regex.test(clean)) {
-      return clean.replace(regex, replace);
+    if (typeof SG_TOP_BUTTON_MAP !== 'undefined' && SG_TOP_BUTTON_MAP[key]) {
+      return SG_TOP_BUTTON_MAP[key];
     }
   }
+
+  if (typeof SG_TECHNICAL_EXACT !== 'undefined' && SG_TECHNICAL_EXACT.has(clean)) {
+    return null;
+  }
+
+  if (typeof SG_DICTIONARY_UI !== 'undefined' && SG_DICTIONARY_UI[clean]) {
+    return SG_DICTIONARY_UI[clean];
+  }
+
+  if (translateDocs && typeof SG_DICTIONARY_DOCS !== 'undefined' && SG_DICTIONARY_DOCS[clean]) {
+    return SG_DICTIONARY_DOCS[clean];
+  }
+
+  if (typeof SG_PATTERNS !== 'undefined') {
+    for (const { regex, replace } of SG_PATTERNS) {
+      regex.lastIndex = 0;
+      if (regex.test(clean)) {
+        return clean.replace(regex, replace);
+      }
+    }
+  }
+
   return null;
 }
 
-function sgTranslateAttributes(el, translateDocs) {
-  const isTopButton =
-    typeof sgIsTopRepoActionButton === "function" ? sgIsTopRepoActionButton(el) : false;
-
-  for (const attr of SG_TRANSLATABLE_ATTRS) {
-    const val = el.getAttribute(attr);
-    if (!val) continue;
-
-    const clean = sgNormalizeAttr(attr, val);
-    const translated = sgLookup(clean, translateDocs, isTopButton);
-    if (!translated || translated === val) continue;
-
-    const origKey = `${SG_ATTR_PREFIX}${attr}`;
-    if (!el.hasAttribute(origKey)) {
-      el.setAttribute(origKey, val);
-    }
-    el.setAttribute(attr, translated);
+function sgSaveOriginal(el, attr, value) {
+  const key = attr ? `${SG_ATTR_PREFIX}${attr}` : SG_ORIG_ATTR;
+  if (!el.hasAttribute(key)) {
+    el.setAttribute(key, value);
   }
 }
 
-function sgTranslateNode(textNode, translateDocs) {
-  const parent = textNode.parentElement;
-  if (!parent) return;
-  if (typeof sgShouldSkipElement === "function" && sgShouldSkipElement(parent)) return;
+function sgTranslateAttributes(el, translateDocs) {
+  if (!(el instanceof Element)) return;
 
-  const raw = textNode.nodeValue;
+  const isTopButton = typeof sgIsTopRepoActionButton === 'function' && sgIsTopRepoActionButton(el);
+
+  for (const attr of SG_TRANSLATABLE_ATTRS) {
+    const value = el.getAttribute(attr);
+    if (!value) continue;
+
+    const clean = sgNormalizeAttr(attr, value);
+    if (!clean) continue;
+
+    // Protección contextual temprana
+    if (typeof sgShouldProtect === 'function' && sgShouldProtect(clean, el)) {
+      continue;
+    }
+
+    const translated = sgLookup(clean, translateDocs, isTopButton);
+    if (translated && translated !== clean && translated !== value) {
+      sgSaveOriginal(el, attr, value);
+      el.setAttribute(attr, translated);
+      continue;
+    }
+
+    // Fallback dinámico
+    if (!translateDocs || typeof sgDynamicTranslate !== 'function') continue;
+
+    let pending = SG_ATTR_PENDING.get(el);
+    if (!pending) {
+      pending = new Set();
+      SG_ATTR_PENDING.set(el, pending);
+    }
+    if (pending.has(attr)) continue;
+    pending.add(attr);
+
+    sgDynamicTranslate(clean, el).then(result => {
+      if (!result || !el.isConnected) return;
+      if (el.getAttribute(attr) !== value) return; // el atributo ya cambió
+
+      sgSaveOriginal(el, attr, value);
+      el.setAttribute(attr, result);
+    }).finally(() => {
+      pending.delete(attr);
+    });
+  }
+}
+
+function sgTranslateNode(node, translateDocs) {
+  const parent = node.parentElement;
+  if (!parent) return;
+  if (typeof sgShouldSkipElement === 'function' && sgShouldSkipElement(parent)) return;
+
+  // Ya fue traducido anteriormente
+  if (node.__sgOriginalText !== undefined) return;
+
+  const raw = node.nodeValue;
   const clean = sgNormalize(raw);
   if (!clean) return;
 
-  const isTopButton =
-    typeof sgIsTopRepoActionButton === "function" ? sgIsTopRepoActionButton(parent) : false;
-  const translated = sgLookup(clean, translateDocs, isTopButton);
-  if (!translated || translated === clean) return;
-
-  if (!parent.hasAttribute(SG_ORIG_ATTR)) {
-    parent.setAttribute(SG_ORIG_ATTR, raw);
+  // Protección contextual
+  if (typeof sgShouldProtect === 'function' && sgShouldProtect(clean, parent)) {
+    return;
   }
 
-  const nextValue = raw.replace(/[\s\u00a0]+/g, " ").replace(clean, translated);
-  if (textNode.nodeValue !== nextValue) {
-    textNode.nodeValue = nextValue;
+  const isTopButton = typeof sgIsTopRepoActionButton === 'function' && sgIsTopRepoActionButton(parent);
+  const fixed = sgLookup(clean, translateDocs, isTopButton);
+
+  if (fixed) {
+    node.__sgOriginalText = raw;
+    const next = raw.replace(clean, fixed);
+    if (node.nodeValue !== next) node.nodeValue = next;
+    return;
   }
-}
 
-function sgTranslateBranchCompareFragments(root = document.body) {
-  if (!root || typeof SG_FRAGMENT_REPLACEMENTS === "undefined") return;
+  // Fallback dinámico
+  if (!translateDocs || typeof sgDynamicTranslate !== 'function') return;
+  if (SG_DYNAMIC_PENDING.has(node)) return;
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let node;
-  while ((node = walker.nextNode())) {
-    const parent = node.parentElement;
-    if (!parent) continue;
-    if (typeof sgShouldSkipElement === "function" && sgShouldSkipElement(parent)) continue;
+  SG_DYNAMIC_PENDING.add(node);
 
-    const container = parent.closest("p, div, li, section, span, h2, h3, h4, relative-time, time");
-    const fullText = sgNormalize((container || parent).textContent || "");
+  sgDynamicTranslate(clean, parent).then(result => {
+    if (!result || !node.isConnected) return;
+    if (node.nodeValue !== raw) return; // el texto ya cambió
 
-    const isTargetCell =
-      fullText.includes("Get started with GitHub Packages") ||
-      fullText.includes("Safely publish packages, store your packages alongside your code") ||
-      fullText.includes("Choose a registry") ||
-      fullText.includes("A default package manager used for the Java programming language") ||
-      fullText.includes("A free and open source package manager used for the Microsoft development platforms") ||
-      fullText.includes("A standard format for distributing Ruby programs and libraries") ||
-      fullText.includes("A package manager for JavaScript, included with Node.js") ||
-      fullText.includes("A single place for your team to manage Docker images") ||
-      fullText.includes("This branch is") ||
-      fullText.includes("Esta rama está") ||
-      fullText.includes("commits behind") ||
-      fullText.includes("por detrás") ||
-      fullText.includes("in the last year") ||
-      fullText.includes("Contribution settings") ||
-      fullText.includes("Contibution settings") ||
-      fullText.includes("GitHub Actions workflow") ||
-      fullText.includes("Customize your pins") ||
-      fullText.includes("Updated last year") ||
-      fullText.includes("Updated last week") ||
-      /Updated\s+\d+\s+(?:hours?|days?)\s+ago/i.test(fullText) ||
-      /Created\s+\d+\s+other\s+(?:repository|repositories)/i.test(fullText) ||
-      /Creados\s+otros\s+\d+\s+repositorios?/i.test(fullText) ||
-      /Created\s+[\d.,]+\s+commits?\s+in\s+\d+\s+(repository|repositories)/i.test(fullText) ||
-      /Creados\s+[\d.,]+\s+Commits?\s+en\s+\d+\s+repositorios?/i.test(fullText);
-
-    if (!isTargetCell) continue;
-
-    const raw = node.nodeValue;
-    if (!raw || !raw.trim()) continue;
-
-    let updated = raw.replace(/[\s\u00a0]+/g, " ");
-    for (const { regex, replace } of SG_FRAGMENT_REPLACEMENTS) {
-      updated = updated.replace(regex, replace);
-    }
-
-    updated = updated.replace(/\bpor detrás de\s+de\b/gi, "por detrás de");
-
-    if (updated !== raw) {
-      if (!parent.hasAttribute(SG_ORIG_ATTR)) {
-        parent.setAttribute(SG_ORIG_ATTR, raw);
-      }
-      node.nodeValue = updated;
-    }
-  }
+    node.__sgOriginalText = raw;
+    node.nodeValue = raw.replace(clean, result);
+  }).finally(() => {
+    SG_DYNAMIC_PENDING.delete(node);
+  });
 }
 
 function sgTranslateTree(root = document.body, translateDocs = true) {
   if (!root) return;
 
-  const skipEl = (el) =>
-    typeof sgShouldSkipElement === "function" ? sgShouldSkipElement(el) : false;
+  const skip = el => typeof sgShouldSkipElement === 'function' && sgShouldSkipElement(el);
 
-  if (root instanceof Element && !skipEl(root)) {
-    sgTranslateAttributes(root, translateDocs);
-    if (root.shadowRoot) {
-      sgTranslateTree(root.shadowRoot, translateDocs);
+  const visitElement = el => {
+    if (!(el instanceof Element) || skip(el)) return;
+    sgTranslateAttributes(el, translateDocs);
+    if (el.shadowRoot) {
+      sgTranslateTree(el.shadowRoot, translateDocs);
     }
-    const elements = root.querySelectorAll("*");
+  };
+
+  // Elementos + atributos
+  if (root instanceof Element) visitElement(root);
+
+  if (root.querySelectorAll) {
+    const elements = root.querySelectorAll('*');
     for (const el of elements) {
-      if (!skipEl(el)) {
-        sgTranslateAttributes(el, translateDocs);
-        if (el.shadowRoot) {
-          sgTranslateTree(el.shadowRoot, translateDocs);
-        }
-      }
-    }
-  } else if (root instanceof ShadowRoot) {
-    const elements = root.querySelectorAll("*");
-    for (const el of elements) {
-      if (!skipEl(el)) {
-        sgTranslateAttributes(el, translateDocs);
-        if (el.shadowRoot) {
-          sgTranslateTree(el.shadowRoot, translateDocs);
-        }
-      }
+      visitElement(el);
     }
   }
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  // Text nodes
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const p = node.parentElement;
+      return (!p || skip(p)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+    }
+  });
+
   let node;
   while ((node = walker.nextNode())) {
     sgTranslateNode(node, translateDocs);
-  }
-
-  if (translateDocs) {
-    sgTranslateBranchCompareFragments(root);
   }
 }
 
 function sgRestoreTree(root = document.body) {
   if (!root) return;
 
-  const nodes = root.querySelectorAll(`[${SG_ORIG_ATTR}]`);
-  for (const el of nodes) {
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    const firstText = walker.nextNode();
-    if (firstText) {
-      firstText.nodeValue = el.getAttribute(SG_ORIG_ATTR);
+  // Restaurar textos
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    if (node.__sgOriginalText !== undefined) {
+      node.nodeValue = node.__sgOriginalText;
+      delete node.__sgOriginalText;
     }
-    el.removeAttribute(SG_ORIG_ATTR);
   }
 
-  for (const attr of SG_TRANSLATABLE_ATTRS) {
-    const origKey = `${SG_ATTR_PREFIX}${attr}`;
-    const attrEls = root.querySelectorAll(`[${origKey}]`);
-    for (const el of attrEls) {
-      el.setAttribute(attr, el.getAttribute(origKey));
-      el.removeAttribute(origKey);
+  // Restaurar atributos
+  const elements = [];
+  if (root instanceof Element) elements.push(root);
+  if (root.querySelectorAll) {
+    elements.push(...root.querySelectorAll(
+      '[data-sg-orig-placeholder], [data-sg-orig-title], [data-sg-orig-aria-label]'
+    ));
+  }
+
+  for (const el of elements) {
+    for (const attr of SG_TRANSLATABLE_ATTRS) {
+      const key = `${SG_ATTR_PREFIX}${attr}`;
+      if (el.hasAttribute(key)) {
+        el.setAttribute(attr, el.getAttribute(key));
+        el.removeAttribute(key);
+      }
     }
   }
 }
